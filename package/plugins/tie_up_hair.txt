@@ -1,0 +1,16 @@
+# Hair Control: which buttons tie or untie the hair. Restart the game after changing this file.
+#
+# Keys: A to Z, 0 to 9, F1 to F12, NUM0 to NUM9, INSERT, DELETE, HOME, END, PAGEUP, PAGEDOWN, or none.
+# Pad:  A B X Y LB RB LT RT L3 R3 UP DOWN LEFT RIGHT MENU VIEW, or none.
+#       PlayStation names work too: CROSS CIRCLE SQUARE TRIANGLE L1 R1 L2 R2 OPTIONS SHARE.
+#       Join buttons with + to press them together, like R3+DOWN. The game still gets these buttons,
+#       so a combination it does not use is best.
+
+# Anywhere on foot
+key=L
+pad=none
+
+# In the wheel, on the Outfits prompt. none: the game's own button (Ctrl or B, or what your layer or truekeys made of it).
+# A key or a pad button here takes its place, and the prompt shows its picture. One button only (no +).
+wheel_key=none
+wheel_pad=none
