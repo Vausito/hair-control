@@ -4,7 +4,7 @@ GTA VI single-player mod (VISE plugin), for game v1.0.2.1.
 
 ![Hair Control](screenshots/cover.png)
 
-**Download:** see [Releases](../../releases) (`Hair-Control-1.0.0.zip`, with checksums).
+**Download:** see [Releases](../../releases) (`Hair-Control-1.1.0.zip`, with checksums).
 
 ![The same hairstyle, loose and tied up](screenshots/loose-and-tied.jpg)
 
@@ -19,7 +19,8 @@ chooses for you. With this mod, you choose, whenever you are on foot:
   * Every button can be changed, keyboard and controller, and the prompt shows
     the button you picked.
   * The hair stays as you left it: after a change of clothes, a night's sleep,
-    or a save and reload. If the game unties it, the mod ties it again.
+    or a save and reload. If the game unties it, the mod ties it again. If you
+    untie it, the game no longer ties it back at home.
   * Made for Lucia and Jason. The mod knows 41 compatible hairstyles for Lucia and
     20 for Jason.
 
@@ -27,15 +28,22 @@ It uses the game's own hair, so nothing is unlocked and no hairstyle is added.
 Everything happens in memory while the game runs. No game file is modified, and
 this download contains no game files, code or assets.
 
+## What's new in 1.1.0
+
+  * Hair you untied stays untied at home. Before, the game tied it again within a
+    second.
+  * The prompt in the wheel works with EatMe installed. Before, it was missing.
+
 ## Requirements
 
   * GTA VI v1.0.2.1, played on PC with a runner that loads VISE.
-  * VISE with its ViceHook.dll (it is in the VISE package). Tested with VISE 0.9.0.
+  * VISE with its ViceHook.dll (it is in the VISE package). Tested with VISE 0.9.0
+    and 1.0.0.
     The Luau runtime is not needed.
   * Your own copy of the game.
 
-Tested in game on LMB with Lucia, keyboard and DualSense controller. Not tested in
-game yet: Jason, right after a mission, VODKA and other runners. Feedback welcome.
+Tested in game on LMB with Lucia and Jason, keyboard and DualSense controller. I
+haven't tested VODKA or other runners myself. Feedback welcome.
 
 ## Install
 
@@ -81,6 +89,9 @@ Restart the game after changing it.
   * With a hat on, you may see no difference.
   * It does nothing in a vehicle or during a mission: missions keep the hair they
     want.
+  * Once you untie a hairstyle, the game stops tying it at home. Tie it yourself to
+    change that. To let the game decide again, close the game and delete
+    plugins\tie_up_hair_choice.txt (this resets both characters).
   * The key is ignored in the pause menu, shops and the wardrobe, so you can type
     there safely.
 
@@ -95,7 +106,7 @@ afterwards, change hairstyle at the mirror.
 ```
 plugins\tie_up_hair.asi          the plugin (C++, source in src\)
 plugins\tie_up_hair.txt          your settings
-plugins\tie_up_hair_choice.txt   the hair you left tied, written by the plugin
+plugins\tie_up_hair_choice.txt   the hair you left tied or untied, written by the plugin
 plugins\tie_up_hair.log          log, written by the plugin
 ```
 
@@ -115,6 +126,9 @@ says so in the log.
      the plugin fills it with its own text. PUT ON is not touched.
   3. If you pick another button for the wheel, its picture is in the plugin and is
      added in memory to the game's button icons.
+  4. At home, a game script ties the hair by itself. It first asks which states the
+     hairstyle has. If you untied that hairstyle, the plugin answers "none" to that
+     script, so it leaves the hair alone. This is off during missions.
 
 ## Known limits
 
@@ -122,8 +136,8 @@ says so in the log.
   * On the wheel's prompt: one button only (no combination).
   * The prompt and the messages are in English.
   * Mods that change the wheel's prompts or the button icons in the same places may
-    conflict. The log says so. Tested together with Extended Trunk Outfits, More
-    Saved Outfits and Rename, Persistent Makeup and Kerosene.
+    conflict. The log says so. Tested together with EatMe, Extended Trunk Outfits,
+    More Saved Outfits and Rename, Persistent Makeup and Kerosene.
 
 ## Building from source
 

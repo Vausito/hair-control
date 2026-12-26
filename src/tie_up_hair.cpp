@@ -5,6 +5,7 @@
 // button, and the prompt shows them. The pictures of keys are in the mod (icons.h): they are added to the game's icon movie in memory.
 // It does what the game does: change the state of the hair piece, then ask the game to dress the character again.
 // When the game unties the hair on its own (loading a save, a mission), the player's choice is put back.
+// At home the game ties the hair by itself (lounge clothes). If the player untied that hairstyle, its script is told "no other version": it leaves it.
 #define NOMINMAX
 #include <windows.h>
 #include <cstdarg>
@@ -39,6 +40,9 @@ static const u64 R_REDRESS = 0x27C6390;  // (character) -> asks the game's scrip
 static const u64 R_LOCK = 0xAAD44E0, R_ENTER = 0x4B40, R_LEAVE = 0x4D9DAB0;  // the lock all these natives take
 static const u64 R_MISSION = 0x98F84A8;  // 0 outside missions
 static const u64 R_POST = 0x1B96760;     // (queue, screen, message): interface messages
+static const u64 R_POST_IN = 0x1B9676C;  // the same, past its first instructions: still the game's when another mod (EatMe) put a jump at the start
+static const u64 R_LIST_NATIVE = 0x3E856A0, R_LIST = 0x3EB1F00;  // native "which states does this piece offer?" -> (table, piece) -> a script list, or 0
+static const u32 A_LIST = 0x3E856C6;     // the call between the two, under the game's lock
 static const u64 R_SCREENS = 0x999ABD8;  // screen manager {+20 table, +28 count}
 static const u64 R_VISIBLE = 0x4DF8430;  // method +28 of a normal screen
 static const u64 R_NOTIFY = 0x44D1200;   // (kind, address): a script says this interface setting changed
@@ -96,12 +100,18 @@ static const char* blocked(u32 who) {  // 0: nothing in the way
 }
 
 // ---- the player's choice ----
-struct Track { Hair seen; u32 before[2], choice; ULONGLONG again; int times; ULONGLONG since; bool mission; };
+struct Track { Hair seen; u32 before[2], choice; ULONGLONG again; int times; ULONGLONG since; bool mission; volatile u32 loose; };
 // seen: last known; before: {piece, its state before we tied it}; choice: the piece the player wants tied (0: none); again: when to put it back
+// loose: the piece the player untied, the game may not tie it (0: none). Each is about that hairstyle only
 static Track g_track[2] = {{{0, 0, 0, -1}}, {{0, 0, 0, -1}}};
 static Track& track(u32 who) { return g_track[who == JASON]; }
-static void save() { if (FILE* f = fopen(g_file, "w")) { fprintf(f, "%08X %08X\n", g_track[0].choice, g_track[1].choice); fclose(f); } }
-static void load() { if (FILE* f = fopen(g_file, "r")) { if (fscanf(f, "%x %x", &g_track[0].choice, &g_track[1].choice) != 2) g_track[0].choice = g_track[1].choice = 0; fclose(f); } }
+static volatile bool g_guard = false;  // the game's own tying goes through us
+// First line: tied (all that 1.0.0 knows). Second line: untied.
+static void save() { if (FILE* f = fopen(g_file, "w")) { fprintf(f, "%08X %08X\n%08X %08X\n", g_track[0].choice, g_track[1].choice, g_track[0].loose, g_track[1].loose); fclose(f); } }
+static void load() {
+    u32 v[4] = {}; int n = 0; if (FILE* f = fopen(g_file, "r")) { n = fscanf(f, "%x %x %x %x", &v[0], &v[1], &v[2], &v[3]); fclose(f); }
+    for (int i = 0; i < 2; i++) { g_track[i].choice = n >= 2 ? v[i] : 0; g_track[i].loose = n == 4 && v[2 + i] != g_track[i].choice ? v[2 + i] : 0; }
+}
 static void message(const char* t) { char b[200]; snprintf(b, sizeof b, "Hair: %s", t); showNotification(b); }
 
 static bool write(u32 who, const Hair& c, u32 want) {
@@ -110,6 +120,11 @@ static bool write(u32 who, const Hair& c, u32 want) {
     v.seen = c; v.seen.state = want;
     game<void (*)(u32)>(R_REDRESS)(who);
     say("%s: hair %08X, %s -> %s", name_of(who), c.piece, name(c.state), name(want)); return true;
+}
+static u32 untied(const Track& v, const Hair& c, const States& e) {  // the state to go back to: the one before we tied it, else loose, else any other. 0: none
+    u32 want = v.before[0] == c.piece && v.before[1] != TIED && e.has(v.before[1]) ? v.before[1] : e.has(LOOSE) ? LOOSE : 0;
+    for (u32 i = 0; i < e.n && !want; i++) if (e.e[i] != TIED) want = e.e[i];
+    return want;
 }
 static void toggle(bool prompt = false) {  // prompt: asked from the wheel, where the new text is answer enough
     const u32 who = played();
@@ -120,29 +135,59 @@ static void toggle(bool prompt = false) {  // prompt: asked from the wheel, wher
     if (!e.has(TIED)) { message("this hairstyle can't be tied up"); return; }
     u32 want = TIED;
     if (c.state == TIED) {
-        want = v.before[0] == c.piece && v.before[1] != TIED && e.has(v.before[1]) ? v.before[1] : e.has(LOOSE) ? LOOSE : 0;
-        for (u32 i = 0; i < e.n && !want; i++) if (e.e[i] != TIED) want = e.e[i];
+        want = untied(v, c, e);
         if (!want) { message("this hairstyle is always tied up"); return; }
     }
-    if (!write(who, c, want)) { message("the game refused"); return; }
+    const u32 old = v.loose; if (want != TIED) v.loose = c.piece; else if (old == c.piece) v.loose = 0;  // before the change: the game may answer it at once
+    if (!write(who, c, want)) { v.loose = old; message("the game refused"); return; }
     v.choice = want == TIED ? c.piece : 0; v.again = 0; v.times = 0; save();
     if (!prompt) message(want == TIED ? "tied up" : "untied");
 }
+// Is the hair not as the player left it? Without the guard the game would tie it again at once: no fight.
+static bool wrong(const Track& v, const Hair& c) { return c.state == TIED ? g_guard && c.piece == v.loose : c.piece == v.choice; }
 static void watch() {  // did the game change the hair on its own?
     const u32 who = played(); if (!who) return;
     Track& v = track(who); const Hair c = hair(who); if (c.count < 1) return;
     const bool m = in_mission(), after = v.mission && !m, changed = c.piece != v.seen.piece || c.state != v.seen.state; v.mission = m;
-    if ((changed || after) && !m && c.piece == v.choice && c.state != TIED) v.again = GetTickCount64() + (v.seen.count < 0 ? 8000 : after ? 3000 : 1000);
+    if ((changed || after) && !m && wrong(v, c)) v.again = GetTickCount64() + (v.seen.count < 0 ? 8000 : after ? 3000 : 1000);
     if (changed) say("%s, %s: hair %08X, %s%s", name_of(who), v.seen.count < 0 ? "start" : c.piece == v.seen.piece ? "changed by the game" : "new hairstyle", c.piece, name(c.state), m ? ", in a mission" : "");
     v.seen = c;
 }
 static void put_back(u32 who, ULONGLONG t) {  // never in a mission, 3 times a minute at most
     Track& v = track(who); if (!v.again || t < v.again || blocked(who)) return;
     v.again = 0; const Hair c = hair(who);
-    if (c.count < 1 || c.piece != v.choice || c.state == TIED || !states(c.piece).has(TIED)) return;
+    if (c.count < 1 || !wrong(v, c)) return;
+    const States e = states(c.piece); const u32 want = c.state == TIED ? untied(v, c, e) : e.has(TIED) ? TIED : 0; if (!want) return;
     if (t - v.since > 60000) { v.since = t; v.times = 0; }
-    if (v.times++ >= 3) { say("the game keeps untying it: leaving it"); return; }
-    say("putting the player's choice back"); write(who, c, TIED);
+    if (v.times++ >= 3) { say("the game keeps changing it: leaving it"); return; }
+    say("putting the player's choice back"); write(who, c, want);
+}
+
+// ---- the game's own tying, at home ----
+// All of it goes through one function of the script "gamemodes". It first asks which states the piece offers; without an answer it does nothing at all.
+// Which script is asking? Before each native the interpreter stores where it is in the top frame: [thread+48] -> {code address, program},
+// the thread being in the game's TLS block. Program: name +10, code +E8, size +F8.
+static const u32 GAMEMODES = 0x17CA1D94, ASKS = 0x2181AF, ASKS_END = 0x2181C0;
+static bool caller(u32& prog, u32& at) {
+    static int slot = -1; const u64 tls = __readgsqword(0x58); if (!tls) return false;
+    for (int i = slot < 0 ? 0 : slot; i < (slot < 0 ? 128 : slot + 1); i++) {
+        u64 block, th, top, q[2], code; u32 size; if (!peek(tls + 8ull * i, &block, 8)) break;
+        if (!block || !peek(block + 0x1478, &th, 8) || !th || !peek(th + 0x48, &top, 8) || !top || !peek(top, q, 16) || !q[0] || !q[1]) continue;
+        if (!peek(q[1] + 0x10, &prog, 4) || !peek(q[1] + 0xE8, &code, 8) || !peek(q[1] + 0xF8, &size, 4) || !prog || q[0] < code || q[0] >= code + size) continue;
+        at = (u32)(q[0] - code); slot = i; return true;
+    }
+    return false;
+}
+static volatile LONG g_kept = 0;  // times the game was told no
+static void* on_list(u8 table, u32 piece) {  // called by the game under its lock: short, and no log from here
+    if (piece && (piece == g_track[0].loose || piece == g_track[1].loose) && !in_mission()) {
+        u32 prog, at; if (caller(prog, at) && prog == GAMEMODES && at >= ASKS && at <= ASKS_END) { InterlockedIncrement(&g_kept); return 0; }
+    }
+    return game<void* (*)(u8, u32)>(R_LIST)(table, piece);
+}
+static void tell_kept(ULONGLONG t) {  // in the log, once a minute at most
+    static LONG told = 0; static ULONGLONG next = 0; const LONG n = g_kept; if (n == told || t < next) return;
+    say("the game wanted to tie the hair the player untied: kept loose (%ld)", n - told); told = n; next = t + 60000;
 }
 
 // ---- keys and pad buttons ----
@@ -413,6 +458,7 @@ static void refresh() {  // sends "tile focused" again: the wheel's script redoe
     if (g_focus.queue && m[0] == FOCUSED && m[1] == OUTFITS && m[2] == CROSS) game<void (*)(void*, u32, u32*)>(R_POST)(g_focus.queue, g_focus.screen, m);
 }
 static u8* g_jumps = 0; static bool g_prompt_ok = false;
+static u8* g_list_jump = 0;  // apart: keeping the hair loose does not need the prompt, nor the prompt this
 struct Hook { u32 a; u64 to; void* mine; };  // a call of the game: where, to what, to us
 static const Hook HOOKS[] = {{A_POST[0], R_POST, (void*)on_post}, {A_POST[1], R_POST, (void*)on_post}, {A_NOTIFY, R_NOTIFY, (void*)on_notify}};
 static const int NH = sizeof HOOKS / sizeof *HOOKS;
@@ -427,17 +473,37 @@ static void unhook_icons() { for (int i = 0; i < 2; i++) if (g_icons_next[i] && 
 static void unhook() {  // give the game its calls back, except those another mod has taken since
     if (g_jumps) for (int i = 0; i < NH; i++) if (target(HOOKS[i].a) == g_jumps + 16 * i) set_call(HOOKS[i].a, g_game + HOOKS[i].to);
     unhook_poll(); unhook_action(); unhook_icons();
+    g_guard = false; if (g_list_jump && target(A_LIST) == g_list_jump) set_call(A_LIST, g_game + R_LIST);
     void* now = 0; if (g_movie_next && peek((u64)g_game + R_MOVIE_SLOT, &now, 8) && now == (void*)on_movie) set_slot((void*)g_movie_next);
+}
+static u8* near_page() {  // room for our jumps, close enough to the game
+    u8* t = 0; const u64 near_ = (u64)g_game + A_POST[0];
+    for (u64 d = 0x10000; d < 0x70000000 && !t; d += 0x10000) for (int s = 0; s < 2 && !t; s++) t = (u8*)VirtualAlloc((void*)((s ? near_ + d : near_ - d) & ~0xFFFFull), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    return t;
+}
+static bool hook_list() {  // on failure the game ties the hair at home, as in 1.0.0
+    if (g_list_jump) return false;
+    static const Sig S[] = {{R_LIST_NATIVE, 0x53B60073D4E4836FULL}, {R_LIST, 0xA4F6E261C2CE5B4BULL}};
+    for (const Sig& s : S) { u8 q[16]; if (!peek((u64)g_game + s.at, q, 16) || fnv(q, 16) != s.hash) { say("the game's code differs at %llX: the game can still tie the hair at home", s.at); return false; } }
+    if (target(A_LIST) != g_game + R_LIST) { say("call %X already changed (another mod?): the game can still tie the hair at home", A_LIST); return false; }
+    u8* t = near_page(); if (!t) { say("no memory near the game: the game can still tie the hair at home"); return false; }
+    void* mine = (void*)on_list; const u8 j[6] = {0xFF, 0x25}; memcpy(t, j, 6); memcpy(t + 6, &mine, 8); FlushInstructionCache(GetCurrentProcess(), t, 16);
+    if (!set_call(A_LIST, t)) { say("protected code (error %lu): the game can still tie the hair at home", GetLastError()); VirtualFree(t, 0, MEM_RELEASE); return false; }
+    g_list_jump = t; return g_guard = true;
+}
+static bool intact(const Sig& s) {
+    u8 q[16]; if (!peek((u64)g_game + s.at, q, 16)) return false; if (fnv(q, 16) == s.hash) return true;
+    // Another mod may have put a jump at the start of R_POST (EatMe does): we only call it, so its jump is taken and the game's code follows
+    if (s.at != R_POST || q[0] != 0xE9 || !peek((u64)g_game + R_POST_IN, q, 16) || fnv(q, 16) != 0x008C79ADE38AA6B0ULL) return false;
+    say("interface messages: another mod is there first, going through it"); return true;
 }
 static bool hook() {
     if (g_jumps) return false;
     bool ok = true;
-    for (const Sig& s : SIGS2) { u8 q[16]; if (!peek((u64)g_game + s.at, q, 16) || fnv(q, 16) != s.hash) { say("the game's code differs at %llX: no prompt", s.at); ok = false; } }
+    for (const Sig& s : SIGS2) { if (!intact(s)) { say("the game's code differs at %llX: no prompt", s.at); ok = false; } }
     for (const Hook& h : HOOKS) if (target(h.a) != g_game + h.to) { say("call %X already changed (another mod?): no prompt", h.a); ok = false; }
     if (!ok) return false;
-    u8* t = 0; const u64 near_ = (u64)g_game + A_POST[0];  // room for our jumps, close enough to the game
-    for (u64 d = 0x10000; d < 0x70000000 && !t; d += 0x10000) for (int s = 0; s < 2 && !t; s++) t = (u8*)VirtualAlloc((void*)((s ? near_ + d : near_ - d) & ~0xFFFFull), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-    if (!t) { say("no memory near the game: no prompt"); return false; }
+    u8* t = near_page(); if (!t) { say("no memory near the game: no prompt"); return false; }
     const u8 j[6] = {0xFF, 0x25}; for (int i = 0; i < NH; i++) { memcpy(t + 16 * i, j, 6); memcpy(t + 16 * i + 6, &HOOKS[i].mine, 8); }
     FlushInstructionCache(GetCurrentProcess(), t, 16 * NH); g_jumps = t;
     for (int i = 0; i < NH; i++) if (!set_call(HOOKS[i].a, t + 16 * i)) { say("protected code (error %lu): no prompt", GetLastError()); unhook(); return false; }
@@ -509,9 +575,9 @@ static void presses(bool wheel, ULONGLONG t) {  // one press, one change, whatev
 }
 static void main_loop() {
     if (!ready()) for (;;) scriptWait(60000);
-    load(); g_prompt_ok = hook(); if (g_prompt_ok) { hook_icons(); hook_action(); hook_poll(); }
-    say("ready: key %02lX, pad %04X %d %d, wheel key %02lX, wheel pad %04X %d %d, wheel prompt %s, its picture %s, choices %08X %08X", g_foot.key, g_foot.pad.b, g_foot.pad.lt, g_foot.pad.rt,
-        g_wheel.key, g_wheel.pad.b, g_wheel.pad.lt, g_wheel.pad.rt, g_prompt_ok ? "on" : "OFF", !g_icons_ok ? "the game's" : g_wheel.key && !g_picture ? "yours on the pad, the game's on the keyboard" : "yours", g_track[0].choice, g_track[1].choice);
+    load(); hook_list(); g_prompt_ok = hook(); if (g_prompt_ok) { hook_icons(); hook_action(); hook_poll(); }
+    say("ready: key %02lX, pad %04X %d %d, wheel key %02lX, wheel pad %04X %d %d, wheel prompt %s, its picture %s, untied hair at home %s, choices: tied %08X %08X, untied %08X %08X", g_foot.key, g_foot.pad.b, g_foot.pad.lt, g_foot.pad.rt,
+        g_wheel.key, g_wheel.pad.b, g_wheel.pad.lt, g_wheel.pad.rt, g_prompt_ok ? "on" : "OFF", !g_icons_ok ? "the game's" : g_wheel.key && !g_picture ? "yours on the pad, the game's on the keyboard" : "yours", g_guard ? "kept" : "NOT kept", g_track[0].choice, g_track[1].choice, g_track[0].loose, g_track[1].loose);
     bool wheel = false; ULONGLONG slow = 0, look = 0, text = 0;
     for (;; scriptWait(0)) {
         const ULONGLONG t = GetTickCount64();
@@ -523,7 +589,7 @@ static void main_loop() {
         if (t < slow) continue;
         slow = t + 500;
         const u32 who = played(); if (!who || STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS()) continue;
-        watch(); put_back(who, t);
+        tell_kept(t); watch(); put_back(who, t);
     }
 }
 
@@ -533,7 +599,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID end) {
         DisableThreadLibraryCalls(h);
         char d[MAX_PATH]; GetModuleFileNameA(h, d, MAX_PATH - 32); if (char* s = strrchr(d, '\\')) s[1] = 0; else d[0] = 0;
         snprintf(g_log, MAX_PATH, "%stie_up_hair.log", d); snprintf(g_file, MAX_PATH, "%stie_up_hair_choice.txt", d); snprintf(g_cfg, MAX_PATH, "%stie_up_hair.txt", d);
-        remove(g_log); SYSTEMTIME t; GetLocalTime(&t); say("==== Tie Up Hair 1.0.0, %04d-%02d-%02d ====", t.wYear, t.wMonth, t.wDay);
+        remove(g_log); SYSTEMTIME t; GetLocalTime(&t); say("==== Tie Up Hair 1.1.0, %04d-%02d-%02d ====", t.wYear, t.wMonth, t.wDay);
         settings(); if (g_wheel.key) CloseHandle(CreateThread(0, 0, early, 0, 0, 0));
         keyboardHandlerRegister(on_key); scriptRegister(h, main_loop);
     } else if (r == DLL_PROCESS_DETACH && !end) { keyboardHandlerUnregister(on_key); scriptUnregister(h); unhook(); }
